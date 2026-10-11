@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private long _samplePosition;
     private DateTime _playbackStartTime;
     private DispatcherTimer? _playbackTimer;
+    private DispatcherTimer? _autoSaveTimer;
     private bool _suppressLabelEvents;
     private bool _suppressSelectionEvents;
     private CancellationTokenSource? _loadCts;
@@ -641,8 +642,26 @@ public partial class MainWindow : Window
                  entry.Filename.Contains(text, StringComparison.OrdinalIgnoreCase) ||
                  (entry.Label?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false));
         }
-        // Auto-select first visible result
+
+        // 改过滤条件**不应该**动当前选中项：
+        // 只要它还在结果里就保持选中（标注框里的内容也原样留着）。
+        // 以前的写法是每次改过滤都去选第一条可见结果，于是「删掉过滤词的后半段」
+        // 会把正在标注的那条顶掉，刚输入的标注也跟着丢了。
+        if (IsEntryVisible(_currentIndex)) return;
+
         SelectFirstSearchResult();
+    }
+
+    /// <summary>
+    /// 这条记录在当前过滤下还看不看得见。
+    /// 直接问视图的过滤谓词（O(1)），不用去遍历整份列表。
+    /// </summary>
+    private bool IsEntryVisible(int index)
+    {
+        if (index < 0 || index >= _entries.Count) return false;
+        var view = System.Windows.Data.CollectionViewSource.GetDefaultView(_entries);
+        var predicate = view.Filter;
+        return predicate == null || predicate(_entries[index]);
     }
 
     private void SelectFirstSearchResult()
@@ -1125,6 +1144,8 @@ public partial class MainWindow : Window
 
         SetBusy(true);
         SetStatus(Locale.S("status_loading"));
+        // 重新加载/换 CSV 之前，先把手头这条没保存的标注落盘
+        SavePendingLabel();
         _entries.Clear();
         _currentIndex = -1;
         ResetDetail();
@@ -1390,6 +1411,13 @@ public partial class MainWindow : Window
     private void SelectEntry(int index)
     {
         if (index < 0 || index >= _entries.Count) return;
+
+        // 换条目之前先把标注框里没保存的内容落盘。
+        // 这里兜住的是所有「不经过 Navigate/列表点击」的换选路径
+        // （过滤框改动引起的自动换选、重新加载 CSV 等等）——
+        // 以前这些路径直接覆盖标注框，正在输入的标注就没了。
+        if (index != _currentIndex) SavePendingLabel();
+        _autoSaveTimer?.Stop();
 
         StopWavePlayer();
         ClearWaveform();
@@ -1999,6 +2027,26 @@ public partial class MainWindow : Window
     {
         if (_suppressLabelEvents || _currentIndex < 0) return;
         SaveButton.Content = Locale.S("btn_save_unsaved");
+        ScheduleAutoSave();
+    }
+
+    /// <summary>
+    /// 输入停顿一会儿就自动保存（不打断输入、不弹提示）。
+    /// 以前只有「换条目 / 按保存 / 回车」才会落盘，光输入然后被别的事情打断就白输了。
+    /// </summary>
+    private void ScheduleAutoSave()
+    {
+        _autoSaveTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _autoSaveTimer.Tick -= AutoSaveTimer_Tick;
+        _autoSaveTimer.Tick += AutoSaveTimer_Tick;
+        _autoSaveTimer.Stop();
+        _autoSaveTimer.Start();
+    }
+
+    private void AutoSaveTimer_Tick(object? sender, EventArgs e)
+    {
+        _autoSaveTimer?.Stop();
+        SavePendingLabel();
     }
 
     private void LabelTextBox_KeyDown(object sender, KeyEventArgs e)
@@ -2011,14 +2059,30 @@ public partial class MainWindow : Window
     private void SaveCurrentLabel()
     {
         if (_currentIndex < 0 || _currentIndex >= _entries.Count) return;
+        SavePendingLabel();
+        SaveButton.Content = Locale.S("btn_save");
+        SetStatus(Locale.S("status_saved", _entries[_currentIndex].Filename));
+    }
+
+    /// <summary>
+    /// 把标注框里**还没保存**的内容写回当前条目并落盘；内容没变就什么都不做。
+    /// 换选中项之前必须调它，否则正在输入的标注会被下一条的标注覆盖掉。
+    /// 返回是否真的改了东西。
+    /// </summary>
+    private bool SavePendingLabel()
+    {
+        if (_currentIndex < 0 || _currentIndex >= _entries.Count) return false;
+
         var entry = _entries[_currentIndex];
-        var newLabel = LabelTextBox.Text.Trim();
-        entry.Label = string.IsNullOrEmpty(newLabel) ? null : newLabel;
+        var text = LabelTextBox.Text.Trim();
+        var newLabel = string.IsNullOrEmpty(text) ? null : text;
+        if (string.Equals(entry.Label, newLabel, StringComparison.Ordinal)) return false;
+
+        entry.Label = newLabel;
         SaveButton.Content = Locale.S("btn_save");
         UpdateProgress();
-        SetStatus(Locale.S("status_saved", entry.Filename));
-
         AutoSaveCsv();
+        return true;
     }
 
     private void AutoSaveCsv()

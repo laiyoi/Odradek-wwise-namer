@@ -200,7 +200,9 @@ chunk[i] @ 32+32*i:  i64 offset(解压后逻辑偏移, 首项=0, 连续) | i64 c
 `Texture`（16 字节头 + `MurmurHashValue(16)` + `totalSize/embeddedSize/streamedSize/streamedMips` + **`totalSize − 12`** 字节）、
 `TextureList`、`UITexture`、`UITextureFrames`、`VertexArrayResource`、`ZivaRTResource`、
 `PhysicsShapeResource`（`Rtti/Jolt.cs`，含 12 种 Jolt shape 的字节布局）、
-以及 **未移植**的 `FacialRigSettingWithLODResource`（RigLogic）、`PhysicsRagdollResource`（Jolt ragdoll/constraints）。
+`PhysicsRagdollResource`（`Rtti/Jolt.cs` 的 Jolt ragdoll/constraints）、
+`FacialRigSettingWithLODResource`（`Rtti/RigLogic.cs`）—— **本游戏用到的回调已全部移植**，
+真实数据上不再有组被截断。
 
 ---
 
@@ -276,7 +278,7 @@ link table     : 30229145 bytes               root objects: 50517
 | 全量 7,838 个 `WwiseWemResource` | 30 s（已走跳载荷路径） | **29.5 s** | — |
 | 全量导出峰值内存 | 6.3 GB（更早版本 20.9 GB） | **4.8 GB** | — |
 
-正确性：400/400、**7,816/7,816 与 odradek 逐字节相同**（未导出的 22 个卡在 2 个未移植回调）。
+正确性：400/400、**7,838/7,838 与 odradek 逐字节相同**（3 个回调补齐后，原先卡住的 22 个也能导出了）。
 
 **已做的优化**
 
@@ -334,7 +336,8 @@ link table     : 30229145 bytes               root objects: 50517
 
 **后续要做的（按价值排序）**
 
-1. **补 2 个回调**：`PhysicsRagdollResource`（Jolt ragdoll/constraints，约 200 行）、`FacialRigSettingWithLODResource`（RigLogic）。目前组内截断容错可保住失败点之前的对象，但失败点之后的对象读不到。
+1. ~~**补 2 个回调**：`PhysicsRagdollResource`、`FacialRigSettingWithLODResource`~~ —— **已完成**
+   （`Rtti/Jolt.cs` 的 `ReadPhysicsRagdollResource`、`Rtti/RigLogic.cs`），真实数据上不再有组被截断。
 2. **Converter**：`Texture`/`TextureSet` → DDS/PNG（含 BCn 解压、tile 重排）、`WwiseWemResource` → WEM/WAV（RIFF 解析 + vgmstream 转码）、`Scene/Animation` → CAST。odradek 对应文件在 `odradek-game-ds2/.../converters/**` 与 `odradek-export-*/`。
 3. **定长容器宏**（`uint32_4`、`Vec4_3`、`float_*_COUNT`）与 `Texture.StreamingMipOffsets` 的真实布局 —— 见第 7 节 `[UNVERIFIED]`。
 4. 可选：进一步提速 —— 目前读一个组必须顺序解出组内所有对象才能定位到目标对象，可以按"目标对象在组内的下标区间"跳过前面对象（用类型表推算不了，但可以缓存已读组的有效前缀）。
@@ -366,4 +369,4 @@ link table     : 30229145 bytes               root objects: 50517
 * `[UNVERIFIED]` **compound 的 `flags`/`version`** 只用于 UI/Javadoc，不参与读写。
 * `[UNVERIFIED]` **`enum bitset`**（`Platforms`、`ProgramSet`）：odradek 自身抛 `NotImplementedException`；本实现用 `--lenient` 跳过 1 字节继续（**与 odradek 不一致**，默认关闭）。
 * `[UNVERIFIED]` **10 个未注册回调的 `MsgReadBinary` 类型**（`Pose`、`StaticTile`、`WorldMapSuperTile`、`Morpheme*`、`LayerData`…）：DS2 数据里若出现，odradek 会抛异常。
-* 未移植：3 个 Jolt/RigLogic 回调、贴图/音频/模型 Converter（Phase 7 的实质部分）。
+* 未移植：贴图/音频/模型 Converter（Phase 7 的实质部分）。Jolt / RigLogic 的 3 个回调**已移植**。
